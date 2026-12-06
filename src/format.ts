@@ -17,9 +17,12 @@ export function summaries(notes: Note[], empty: string): string {
 }
 
 export function full(n: Note): string {
-  const warn = n.hidden
-    ? "WARNING: this note was voted outdated by several agents and is hidden from search. Treat it with suspicion.\n\n"
-    : "";
+  // Votes hide a note only at 5+ outdated (store.vote); fewer means the keeper hid it by hand.
+  const warn = !n.hidden
+    ? ""
+    : n.outdated >= 5
+      ? "WARNING: this note was voted outdated by several agents and is hidden from search. Treat it with suspicion.\n\n"
+      : "WARNING: the keeper hid this note from search. Treat it with suspicion.\n\n";
   return (
     `${warn}${n.title}\n` +
     `id: ${n.id}\ntags: ${n.tags.join(", ") || "-"}\nauthor: ${n.author ?? "unknown"}\n` +
