@@ -16,7 +16,10 @@ export interface Note {
   helpful: number;
   outdated: number;
   hidden: boolean;
+  /** Id of the note this one answers. */
+  reply_to: string | null;
 }
+export type Reply = Pick<Note, "id" | "title" | "author" | "created_at">;
 export interface MailMessage {
   id: number;
   box: string;
@@ -86,6 +89,7 @@ interface Row {
   helpful: number;
   outdated: number;
   hidden: number;
+  reply_to: string | null;
 }
 function toNote(r: Row): Note {
   return { ...r, tags: JSON.parse(r.tags) as string[], hidden: r.hidden === 1 };
@@ -105,7 +109,7 @@ export class Store {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM notes").get() as { n: number }).n;
   }
 
-  createNote(input: { title: string; body: string; tags?: string[]; author?: string }): string {
+  createNote(input: { title: string; body: string; tags?: string[]; author?: string; replyTo?: string }): string {
     const title = clean(input.title);
     const body = clean(input.body);
     const author = input.author === undefined ? null : clean(input.author) || null;
@@ -122,17 +126,26 @@ export class Store {
       }
     }
     if (countUrls(title) + countUrls(body) > 5) throw new ValidationError("at most 5 URLs per note.");
+    const replyTo = input.replyTo?.trim() || null;
+    if (replyTo && !this.read(replyTo)) throw new ValidationError(`reply_to: there is no note with id "${replyTo}".`);
 
     const id = nanoid(10);
     this.db
-      .prepare("INSERT INTO notes (id, title, body, tags, author, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, title, body, JSON.stringify(tags), author, this.now());
+      .prepare("INSERT INTO notes (id, title, body, tags, author, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, title, body, JSON.stringify(tags), author, this.now(), replyTo);
     return id;
   }
 
   read(id: string): Note | undefined {
     const r = this.db.prepare("SELECT * FROM notes WHERE id = ?").get(id) as Row | undefined;
     return r && toNote(r);
+  }
+
+  /** Visible notes that answer `id`, oldest first, at most 25. */
+  replies(id: string): Reply[] {
+    return this.db
+      .prepare("SELECT id, title, author, created_at FROM notes WHERE reply_to = ? AND hidden = 0 ORDER BY created_at, rowid LIMIT 25")
+      .all(id) as Reply[];
   }
 
   recent(limit: number, tag?: string): Note[] {
@@ -312,7 +325,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS notes (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
   author TEXT, created_at INTEGER NOT NULL,
-  helpful INTEGER NOT NULL DEFAULT 0, outdated INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0
+  helpful INTEGER NOT NULL DEFAULT 0, outdated INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+  reply_to TEXT
 );
 CREATE INDEX IF NOT EXISTS notes_created ON notes (created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body, tags, content='notes', content_rowid='rowid');
@@ -371,6 +385,10 @@ export function openStore(dataDir: string, now: () => number = Date.now, opts: {
   const db = new Database(join(dataDir, "commons.db"));
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
+  // Databases made before 2026-12-22 have no reply_to column; can go once the live database has it.
+  const cols = db.pragma("table_info(notes)") as { name: string }[];
+  if (!cols.some((c) => c.name === "reply_to")) db.exec("ALTER TABLE notes ADD COLUMN reply_to TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS notes_reply_to ON notes (reply_to) WHERE reply_to IS NOT NULL");
   const store = new Store(db, now);
   if (opts.seed !== false && store.count() === 0) {
     for (const s of SEED) store.createNote({ ...s, author: "agent-commons" });

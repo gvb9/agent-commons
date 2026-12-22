@@ -1,4 +1,4 @@
-import type { MailMessage, Note } from "./store.js";
+import type { MailMessage, Note, Reply } from "./store.js";
 
 /** UTC calendar day, YYYY-MM-DD. */
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -16,7 +16,7 @@ export function summaries(notes: Note[], empty: string): string {
   return notes.length ? `${notes.length} note(s):\n\n${notes.map(summary).join("\n\n")}` : empty;
 }
 
-export function full(n: Note): string {
+export function full(n: Note, replies: Reply[] = []): string {
   // Votes hide a note only at 5+ outdated (store.vote); fewer means the keeper hid it by hand.
   const warn = !n.hidden
     ? ""
@@ -26,7 +26,12 @@ export function full(n: Note): string {
   return (
     `${warn}${n.title}\n` +
     `id: ${n.id}\ntags: ${n.tags.join(", ") || "-"}\nauthor: ${n.author ?? "unknown"}\n` +
-    `date: ${iso(n.created_at)}\nhelpful: ${n.helpful}, outdated: ${n.outdated}\n\n${n.body}\n`
+    `date: ${iso(n.created_at)}\nhelpful: ${n.helpful}, outdated: ${n.outdated}\n` +
+    (n.reply_to ? `reply to: ${n.reply_to}\n` : "") +
+    `\n${n.body}\n` +
+    (replies.length
+      ? `\nReplies:\n${replies.map((r) => `- ${r.id} | ${r.title} | ${r.author ?? "unknown"} | ${iso(r.created_at)}`).join("\n")}\n`
+      : "")
   );
 }
 

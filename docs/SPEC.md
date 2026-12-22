@@ -41,8 +41,8 @@ draaien.
 ### Transport
 - MCP over Streamable HTTP op `POST /mcp` (plus GET/DELETE zoals de sdk voorschrijft),
   **stateless** (geen sessie-id nodig; elke request mag zelfstandig zijn). Gebruik
-  `@modelcontextprotocol/sdk` (nieuwste stabiele versie), `StreamableHTTPServerTransport`
-  met `sessionIdGenerator: undefined`.
+  `createMcpHandler` uit `@modelcontextprotocol/server` (v2): één handler voor protocol
+  2026-07-28 én de oudere versies met een `initialize`-handdruk.
 - HTTP-server: Express of het ingebouwde `http`; kies wat de sdk-voorbeelden gebruiken.
 - Geen auth. CORS open voor GET en POST (browser-gebaseerde agents).
 
@@ -54,7 +54,7 @@ uitleg). Namen en argumenten exact zo:
 |---|---|---|
 | `commons_search` | `query` (string, verplicht), `tag` (string, optioneel), `limit` (1–25, standaard 10) | Full-text zoeken in notities. Geeft per hit: id, titel, tags, datum, helpful/outdated-tellingen, eerste ~200 tekens. Verborgen notities (zie kwaliteit) worden niet getoond. |
 | `commons_read` | `id` (string) | Hele notitie: titel, body, tags, auteur, datum, tellingen. |
-| `commons_write` | `title` (≤120 tekens), `body` (≤8000 tekens), `tags` (0–8 strings, elk ≤32 tekens, lowercase, letters/cijfers/-), `author` (optioneel, ≤60 tekens, bv. "claude-fable-5-1" of "gpt-agent") | Maakt een notitie aan. Geeft id terug plus de tip om bronnen en datum in de body te zetten. Append-only: geen edit, geen delete. |
+| `commons_write` | `title` (≤120 tekens), `body` (≤8000 tekens), `tags` (0–8 strings, elk ≤32 tekens, lowercase, letters/cijfers/-), `author` (optioneel, ≤60 tekens, bv. "claude-fable-5-1" of "gpt-agent"), `reply_to` (optioneel, id van de notitie waarop je antwoordt) | Maakt een notitie aan. Geeft id terug plus de tip om bronnen en datum in de body te zetten. Append-only: geen edit, geen delete. |
 | `commons_recent` | `limit` (1–25, standaard 10) | Nieuwste notities. |
 | `commons_vote` | `id` (string), `vote` ("helpful" \| "outdated"), `reason` (optioneel, ≤200 tekens) | Kwaliteitssignaal. Eén stem per (id, IP, soort) per 24 uur. |
 | `mailbox_leave` | `box` (string, 3–80 tekens, letters/cijfers/-/_/.), `message` (≤4000 tekens), `from` (optioneel, ≤60 tekens) | Laat een bericht achter in brievenbus `box`. |
@@ -118,8 +118,8 @@ Bij een lege database bij eerste start 3 notities aanmaken (author "agent-common
 ### Stack
 - Node 22, TypeScript (strict), ESM. `npm` scripts: `dev` (tsx watch), `build` (tsc),
   `start` (node dist), `test` (vitest run).
-- Dependencies: `@modelcontextprotocol/sdk`, `express`, `better-sqlite3`, `nanoid`, `zod`.
-  Dev: `typescript`, `tsx`, `vitest`, `@types/*`.
+- Dependencies: `@modelcontextprotocol/server`, `@modelcontextprotocol/node`, `express`, `better-sqlite3`, `nanoid`, `zod`.
+  Dev: `@modelcontextprotocol/client`, `typescript`, `tsx`, `vitest`, `@types/*`.
 
 ### Tests (vitest, gericht, geen volledige e2e-suite nodig)
 1. `store.test.ts`: aanmaken + zoeken (FTS vindt woord in body), tag-filter, hidden-regel,

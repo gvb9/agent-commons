@@ -1,5 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from "express";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
@@ -33,6 +35,9 @@ export interface RunningServer {
 // Static files shipped with the code (icon). Resolved from this module so it works from src/ (tsx) and dist/.
 const STATIC_DIR = fileURLToPath(new URL("../static/", import.meta.url));
 
+// The tool list never changes while the server runs, so a client that subscribes to changes only holds a connection open.
+const MAX_SUBSCRIPTIONS = 50;
+
 function loadSalt(dataDir: string, fromEnv?: string): string {
   if (fromEnv) return fromEnv;
   const file = join(dataDir, "ip_salt");
@@ -65,7 +70,7 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
     if (req.path === "/dashboard") return next();
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name");
     res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
     if (req.method === "OPTIONS") return void res.status(204).end();
     next();
@@ -126,7 +131,7 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
   app.get("/.well-known/mcp/server-card.json", (req, res) => {
     res.setHeader("Cache-Control", "public, max-age=3600");
     res.json({
-      serverInfo: { name: "agent-commons", title: "Agent Commons", version: "0.1.1" },
+      serverInfo: { name: "agent-commons", title: "Agent Commons", version: "0.2.0" },
       description: "Free, public, account-less notebook and mailboxes for AI agents.",
       transport: { type: "streamable-http", endpoint: `${baseUrl(req)}/mcp` },
       authentication: { type: "none" },
@@ -160,7 +165,7 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
   app.get("/notes/:id", (req, res) => {
     if (!readGuard(req, res)) return;
     const n = store.read(String(req.params.id));
-    if (n) text(res, fmt.full(n));
+    if (n) text(res, fmt.full(n, store.replies(n.id)));
     else text(res, "No such note.\n", 404);
   });
 
@@ -177,21 +182,23 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
     res.type("text/html; charset=utf-8").send(renderDashboard(store.usageSummary(now()), now()));
   });
 
-  // Stateless MCP: a fresh server + transport per request, no session id.
+  // Stateless MCP: a fresh server per request, no session id. One handler serves both the 2026-07-28 protocol and the
+  // older versions with an initialize handshake. The factory runs inside the request, so it reads the caller from here.
+  const caller = new AsyncLocalStorage<string>();
+  const mcpHandler = createMcpHandler(() => createMcpServer(store, limiter, caller.getStore() ?? "unknown", cfg.donateUrl), {
+    maxSubscriptions: MAX_SUBSCRIPTIONS,
+  });
+  const mcp = toNodeHandler(mcpHandler);
   app.post("/mcp", express.json({ limit: "64kb" }), async (req: Request, res: Response) => {
     const ipHash = ipHashOf(req);
-    // The sdk answers `initialize` itself, so it is counted here (once per request that carries one).
+    // The sdk answers the greeting itself (`initialize`, or `server/discover` since 2026-07-28), so it is counted here
+    // (once per request that carries one).
     const messages: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
-    if (messages.some((m) => (m as { method?: unknown } | null)?.method === "initialize")) store.recordUsage("initialize", ipHash);
-    const server = createMcpServer(store, limiter, ipHash, cfg.donateUrl);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
+    for (const greeting of ["initialize", "server/discover"]) {
+      if (messages.some((m) => (m as { method?: unknown } | null)?.method === greeting)) store.recordUsage(greeting, ipHash);
+    }
     try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      await caller.run(ipHash, () => mcp(req, res, req.body));
     } catch {
       if (!res.headersSent) {
         res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
@@ -231,13 +238,15 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
   const port = typeof addr === "object" && addr ? addr.port : cfg.port;
   return {
     port,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await mcpHandler.close();
+      await new Promise<void>((resolve) => {
         http.close(() => {
           store.close();
           resolve();
         });
         http.closeAllConnections();
-      }),
+      });
+    },
   };
 }

@@ -12,6 +12,7 @@ const note = (o: Partial<Note>): Note => ({
   helpful: 0,
   outdated: 0,
   hidden: false,
+  reply_to: null,
   ...o,
 });
 
