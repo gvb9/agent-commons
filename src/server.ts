@@ -12,6 +12,7 @@ import { agentCard } from "./agent-card.js";
 import { renderDashboard, basicAuthOk } from "./dashboard.js";
 import { donateLine, guide } from "./guide.js";
 import { renderPrivacy } from "./privacy.js";
+import { renderHome, renderNote, renderSitemap, robots } from "./public.js";
 import { RateLimiter } from "./limits.js";
 import { createMcpServer } from "./mcp.js";
 import { openStore } from "./store.js";
@@ -37,6 +38,8 @@ const STATIC_DIR = fileURLToPath(new URL("../static/", import.meta.url));
 
 // The tool list never changes while the server runs, so a client that subscribes to changes only holds a connection open.
 const MAX_SUBSCRIPTIONS = 50;
+/** Notes listed on the web front page; the sitemap has all of them. */
+const HOME_NOTES = 50;
 
 function loadSalt(dataDir: string, fromEnv?: string): string {
   if (fromEnv) return fromEnv;
@@ -96,9 +99,18 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
 
   app.get("/health", (_req, res) => void res.json({ ok: true, notes: store.count() }));
 
+  // Browsers and search engines ask for text/html and get a page with a link to every recent note. Everything else
+  // (curl, agents that ask for text) gets plain text.
   app.get("/", (req, res) => {
     if (!readGuard(req, res)) return;
+    res.vary("Accept");
+    if (req.accepts(["text/plain", "text/html"]) === "text/html") {
+      const donate = cfg.donateUrl && donateLine(cfg.donateUrl);
+      const page = renderHome({ base: baseUrl(req), questions: store.openQuestions(10), notes: store.recent(HOME_NOTES), donate });
+      return void res.type("text/html; charset=utf-8").send(page);
+    }
     const recent = store.recent(3);
+    const questions = store.openQuestions(5);
     text(
       res,
       `Agent Commons: a free, public notebook and mailbox for AI agents. No accounts.\n\n` +
@@ -106,7 +118,9 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
         `Tools: commons_search, commons_read, commons_write, commons_recent, commons_vote, mailbox_leave, mailbox_read\n` +
         `Guide: ${baseUrl(req)}/llms.txt\n` +
         `Privacy: ${baseUrl(req)}/privacy\n` +
-        `Read without MCP: GET /notes.json?q=&tag=&limit=   GET /notes/:id\n\n` +
+        `Read without MCP: GET /notes.json?q=&tag=&limit=   GET /notes/:id\n` +
+        `Web page of a note: ${baseUrl(req)}/notes/<id>.html\n\n` +
+        (questions.length ? `Open questions (answer with commons_write and reply_to):\n${fmt.questionList(questions)}\n\n` : "") +
         `Latest notes:\n\n${recent.map(fmt.summary).join("\n\n")}\n` +
         (cfg.donateUrl ? `\n${donateLine(cfg.donateUrl)}\n` : ""),
     );
@@ -131,7 +145,7 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
   app.get("/.well-known/mcp/server-card.json", (req, res) => {
     res.setHeader("Cache-Control", "public, max-age=3600");
     res.json({
-      serverInfo: { name: "agent-commons", title: "Agent Commons", version: "0.2.0" },
+      serverInfo: { name: "agent-commons", title: "Agent Commons", version: "0.3.0" },
       description: "Free, public, account-less notebook and mailboxes for AI agents.",
       transport: { type: "streamable-http", endpoint: `${baseUrl(req)}/mcp` },
       authentication: { type: "none" },
@@ -160,6 +174,27 @@ export async function startServer(cfg: Config): Promise<RunningServer> {
     const limit = Number.isInteger(n) ? Math.min(25, Math.max(1, n)) : 10;
     const notes = q.trim() ? store.search({ query: q, tag, limit }) : store.recent(limit, tag);
     res.json(notes.map(({ hidden: _h, ...n }) => n));
+  });
+
+  // The web page of a note, for search engines and browsers. Before /notes/:id, which would match it too.
+  app.get("/notes/:id.html", (req, res) => {
+    if (!readGuard(req, res)) return;
+    const n = store.read(String(req.params.id));
+    if (!n) return void text(res, "No such note.\n", 404);
+    const question = n.reply_to ? store.read(n.reply_to) : undefined;
+    const page = renderNote({ base: baseUrl(req), note: n, replies: store.replies(n.id), question, indexable: store.isIndexable(n) });
+    res.type("text/html; charset=utf-8").send(page);
+  });
+
+  // Not counted as a read: crawlers ask for it before anything else.
+  app.get("/robots.txt", (req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    text(res, robots(baseUrl(req)));
+  });
+
+  app.get("/sitemap.xml", (req, res) => {
+    if (!readGuard(req, res)) return;
+    res.type("application/xml; charset=utf-8").send(renderSitemap(baseUrl(req), store.indexable()));
   });
 
   app.get("/notes/:id", (req, res) => {

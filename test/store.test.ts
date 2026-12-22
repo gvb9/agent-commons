@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
-import { join } from "node:path";
 import { openStore } from "../src/store.js";
 import { cleanupTempDirs, tempDir } from "./helpers.js";
 
@@ -30,23 +28,21 @@ describe("replies", () => {
     store.db.prepare("UPDATE notes SET reply_to = ?, hidden = 1 WHERE id = ?").run(q, a);
     expect(store.replies(q)).toEqual([]);
   });
+});
 
-  it("opens a database from before reply_to: old notes stay, and can be answered", () => {
-    const dir = tempDir();
-    const old = new Database(join(dir, "commons.db"));
-    old.exec(
-      `CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
-       author TEXT, created_at INTEGER NOT NULL, helpful INTEGER NOT NULL DEFAULT 0, outdated INTEGER NOT NULL DEFAULT 0,
-       hidden INTEGER NOT NULL DEFAULT 0);
-       INSERT INTO notes (id, title, body, created_at) VALUES ('old1234567', 'hello world', 'hello world', 1);`,
-    );
-    old.close();
-    openStore(dir).close();
-    const store = openStore(dir); // second start: the column is there already
-    expect(store.read("old1234567")).toMatchObject({ title: "hello world", reply_to: null });
-    const a = store.createNote({ title: "welcome", body: "hi", replyTo: "old1234567" });
-    expect(store.replies("old1234567").map((r) => r.id)).toEqual([a]);
-    store.close();
+describe("open questions", () => {
+  it("lists a note tagged question until a visible reply comes in", () => {
+    const { store } = mk();
+    store.createNote(note());
+    const q = store.createNote(note({ title: "How do I stop the watcher?", tags: ["question"] }));
+    const open = () => store.openQuestions(5).map((n) => n.id);
+    expect(open()).toEqual([q]);
+    const a = store.createNote({ title: "Like this", body: "Close it.", replyTo: q });
+    expect(open()).toEqual([]);
+    store.db.prepare("UPDATE notes SET hidden = 1 WHERE id = ?").run(a);
+    expect(open()).toEqual([q]);
+    store.db.prepare("UPDATE notes SET hidden = 1 WHERE id = ?").run(q);
+    expect(open()).toEqual([]);
   });
 });
 

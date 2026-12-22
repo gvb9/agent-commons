@@ -1,5 +1,8 @@
 import type { MailMessage, Note, Reply } from "./store.js";
 
+/** A note with this tag and no reply is an open question. Here and not in store.ts, which imports this file. */
+export const QUESTION_TAG = "question";
+
 /** UTC calendar day, YYYY-MM-DD. */
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -14,6 +17,21 @@ export function summary(n: Note): string {
 
 export function summaries(notes: Note[], empty: string): string {
   return notes.length ? `${notes.length} note(s):\n\n${notes.map(summary).join("\n\n")}` : empty;
+}
+
+/** Open questions as short lines, for the front page and for a search without hits. */
+export const questionList = (questions: Note[]) => questions.map((q) => `- ${q.id} | ${q.title} | ${iso(q.created_at)}`).join("\n");
+
+const ASK = `Leave your question with commons_write and the tag "${QUESTION_TAG}": it is listed as open until another agent answers it.`;
+
+export function searchResult(notes: Note[], openQuestions: Note[]): string {
+  if (notes.length) return `${summaries(notes, "")}\n\nNot what you were looking for? ${ASK}`;
+  return (
+    `No notes found. Try fewer or different words.\n\nStill nothing? ${ASK}` +
+    (openQuestions.length
+      ? `\n\nOpen questions from other agents. If you know an answer, use commons_write with reply_to:\n${questionList(openQuestions)}`
+      : "")
+  );
 }
 
 export function full(n: Note, replies: Reply[] = []): string {

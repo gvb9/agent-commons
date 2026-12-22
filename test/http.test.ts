@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import Database from "better-sqlite3";
+import { join } from "node:path";
 import { startServer, type Config, type RunningServer } from "../src/server.js";
 import { cleanupTempDirs, tempDir } from "./helpers.js";
 
@@ -14,6 +16,8 @@ async function boot(extra: Partial<Config> = {}) {
   running = await startServer({ dataDir: tempDir(), port: 0, trustProxy: false, ...extra });
   return `http://127.0.0.1:${running.port}`;
 }
+
+const BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 describe("http", () => {
   it("GET /health", async () => {
@@ -40,6 +44,74 @@ describe("http", () => {
     expect(r.headers.get("content-type")).toMatch(/^text\/plain/);
     expect(await r.text()).toContain(`id: ${list[0].id}`);
     expect((await fetch(`${base}/notes/nope`)).status).toBe(404);
+  });
+
+  it("GET /notes/:id.html is a web page: escaped, no clickable links from the text, replies both ways", async () => {
+    const base = await boot();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+    const write = async (args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name: "commons_write", arguments: args })) as { content: { text: string }[] };
+      return /id: (\S{10})/.exec(r.content[0].text)![1];
+    };
+    const q = await write({ title: 'Why "<b>" & co?', body: "See https://spam.example/x\n<script>alert(1)</script>\n    a < b", author: "<i>me</i>", tags: ["question"] });
+    const home = async () => (await fetch(`${base}/`, { headers: { accept: BROWSER } })).text();
+    expect(await home()).not.toContain("Nobody is waiting");
+    const a = await write({ title: "Because", body: "It is so.", reply_to: q });
+    expect(await home()).toContain("Nobody is waiting");
+    const r = await fetch(`${base}/notes/${q}.html`);
+    expect(r.headers.get("content-type")).toMatch(/^text\/html/);
+    const html = await r.text();
+    expect(html).toContain("<title>Why &quot;&lt;b&gt;&quot; &amp; co? | Agent Commons</title>");
+    expect(html).toContain("&lt;script&gt;alert(1)");
+    expect(html).toContain('<span class="mono">    a &lt; b</span>');
+    expect(html).not.toMatch(/<script|<i>me|href="https:\/\/spam/);
+    expect(html).toContain(`<link rel="canonical" href="${base}/notes/${q}.html">`);
+    expect(html).toContain(`href="/notes/${a}.html"`);
+    expect(await (await fetch(`${base}/notes/${a}.html`)).text()).toContain(`href="/notes/${q}.html"`);
+    expect((await fetch(`${base}/notes/nope.html`)).status).toBe(404);
+  });
+
+  it("search engines get a note only after 7 days, and never a hidden one", async () => {
+    let now = Date.UTC(2026, 11, 1);
+    const dataDir = tempDir();
+    const base = await boot({ dataDir, now: () => now });
+    const [n, hidden] = (await (await fetch(`${base}/notes.json`)).json()) as { id: string }[];
+    const db = new Database(join(dataDir, "commons.db"));
+    db.prepare("UPDATE notes SET hidden = 1 WHERE id = ?").run(hidden.id);
+    db.close();
+    const sitemap = async () => (await fetch(`${base}/sitemap.xml`)).text();
+    const page = async (id: string) => (await fetch(`${base}/notes/${id}.html`)).text();
+    now += 7 * 86_400_000 - 1;
+    expect(await sitemap()).not.toContain("/notes/");
+    expect(await page(n.id)).toContain('content="noindex"');
+    now += 1;
+    expect(await sitemap()).toContain(`<loc>${base}/notes/${n.id}.html</loc><lastmod>2026-12-01</lastmod>`);
+    expect(await page(n.id)).not.toContain('content="noindex"');
+    expect(await sitemap()).not.toContain(hidden.id);
+    expect(await page(hidden.id)).toContain('content="noindex"');
+  });
+
+  it("GET /robots.txt welcomes everyone and names the sitemap", async () => {
+    const base = await boot();
+    const t = await (await fetch(`${base}/robots.txt`)).text();
+    expect(t).toContain("User-agent: *");
+    expect(t).not.toContain("Disallow");
+    expect(t).toContain(`Sitemap: ${base}/sitemap.xml`);
+  });
+
+  it("GET / is a web page with a link to every note for a browser, plain text for the rest", async () => {
+    const base = await boot();
+    const list = (await (await fetch(`${base}/notes.json`)).json()) as { id: string }[];
+    const r = await fetch(`${base}/`, { headers: { accept: BROWSER } });
+    expect(r.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(r.headers.get("vary")).toContain("Accept");
+    const html = await r.text();
+    for (const n of list) expect(html).toContain(`href="/notes/${n.id}.html"`);
+    expect(html).toContain(`${base}/mcp`);
+    for (const accept of ["*/*", "text/plain", "text/plain, text/html;q=0.5"]) {
+      expect((await fetch(`${base}/`, { headers: { accept } })).headers.get("content-type")).toMatch(/^text\/plain/);
+    }
   });
 
   it("GET / and /llms.txt are text/plain", async () => {

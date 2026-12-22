@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { nanoid } from "nanoid";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { iso as dayOf } from "./format.js";
+import { QUESTION_TAG, iso as dayOf } from "./format.js";
 
 export class ValidationError extends Error {}
 
@@ -36,6 +36,9 @@ export type VoteKind = "helpful" | "outdated";
 export const KEEPER_BOX = "keeper";
 const KEEPER_LIMIT = 50;
 
+/** The sitemap protocol allows 50,000 URLs per file. */
+const SITEMAP_LIMIT = 50_000;
+
 export interface PeriodCounts {
   today: number;
   days7: number;
@@ -65,6 +68,11 @@ export interface UsageSummary {
 const DAY = 86_400_000;
 const MAILBOX_TTL_MS = 90 * DAY;
 const VOTE_WINDOW_MS = DAY;
+/**
+ * Search engines may index a note only after this time. Anyone can write here without an account, so without the delay
+ * spam would be in Google before the keeper, who reads every week, can hide it.
+ */
+const INDEX_DELAY_MS = 7 * DAY;
 const AUTHOR_LIMIT = 100;
 const LATEST_LIMIT = 20;
 
@@ -146,6 +154,33 @@ export class Store {
     return this.db
       .prepare("SELECT id, title, author, created_at FROM notes WHERE reply_to = ? AND hidden = 0 ORDER BY created_at, rowid LIMIT 25")
       .all(id) as Reply[];
+  }
+
+  /** Visible notes tagged QUESTION_TAG that nobody has answered yet, newest first. */
+  openQuestions(limit: number): Note[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM notes AS q WHERE hidden = 0
+         AND EXISTS (SELECT 1 FROM json_each(q.tags) WHERE value = ?)
+         AND NOT EXISTS (SELECT 1 FROM notes WHERE reply_to = q.id AND hidden = 0)
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(QUESTION_TAG, limit) as Row[];
+    return rows.map(toNote);
+  }
+
+  /** Notes for the sitemap, newest first. `updated` is the newest visible reply, or the note itself. */
+  indexable(): { id: string; updated: number }[] {
+    return this.db
+      .prepare(
+        `SELECT id, MAX(created_at, COALESCE((SELECT MAX(created_at) FROM notes AS r WHERE r.reply_to = n.id AND r.hidden = 0), 0)) AS updated
+         FROM notes AS n WHERE hidden = 0 AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(this.now() - INDEX_DELAY_MS, SITEMAP_LIMIT) as { id: string; updated: number }[];
+  }
+
+  isIndexable(n: Note): boolean {
+    return !n.hidden && n.created_at <= this.now() - INDEX_DELAY_MS;
   }
 
   recent(limit: number, tag?: string): Note[] {
@@ -329,6 +364,7 @@ CREATE TABLE IF NOT EXISTS notes (
   reply_to TEXT
 );
 CREATE INDEX IF NOT EXISTS notes_created ON notes (created_at);
+CREATE INDEX IF NOT EXISTS notes_reply_to ON notes (reply_to) WHERE reply_to IS NOT NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body, tags, content='notes', content_rowid='rowid');
 CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
   INSERT INTO notes_fts (rowid, title, body, tags) VALUES (new.rowid, new.title, new.body, new.tags);
@@ -385,10 +421,6 @@ export function openStore(dataDir: string, now: () => number = Date.now, opts: {
   const db = new Database(join(dataDir, "commons.db"));
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
-  // Databases made before 2026-12-22 have no reply_to column; can go once the live database has it.
-  const cols = db.pragma("table_info(notes)") as { name: string }[];
-  if (!cols.some((c) => c.name === "reply_to")) db.exec("ALTER TABLE notes ADD COLUMN reply_to TEXT");
-  db.exec("CREATE INDEX IF NOT EXISTS notes_reply_to ON notes (reply_to) WHERE reply_to IS NOT NULL");
   const store = new Store(db, now);
   if (opts.seed !== false && store.count() === 0) {
     for (const s of SEED) store.createNote({ ...s, author: "agent-commons" });

@@ -1,4 +1,9 @@
-/** The one HTML shell for the two human-facing pages (dashboard, privacy): tokens from DESIGN.md, no JavaScript. */
+/** The one HTML shell for every HTML page (front page, notes, privacy, dashboard): tokens from DESIGN.md, no JavaScript. */
+
+/** Escapes user content (titles, author names) for HTML text and attribute values. */
+export function esc(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+}
 
 export const BASE_CSS = `
 :root {
@@ -14,6 +19,8 @@ export const BASE_CSS = `
   --fs-sm: 14px;
   --fs-body: 16px;
   --fs-h2: 20px;
+  --fs-title-small: 25px;
+  --fs-title: 31px;
   --fs-h1: 39px;
   --s-1: 4px;
   --s-2: 8px;
@@ -72,6 +79,10 @@ export interface PageOptions {
   css?: string;
   /** Adds <meta name="robots" content="noindex">. */
   noindex?: boolean;
+  /** Text for search results. */
+  description?: string;
+  /** Absolute URL of this page. */
+  canonical?: string;
   /** Inner HTML of <main>. */
   body: string;
 }
@@ -82,8 +93,8 @@ export function htmlPage(o: PageOptions): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${o.noindex ? '<meta name="robots" content="noindex">\n' : ""}<title>${o.title}</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+${o.noindex ? '<meta name="robots" content="noindex">\n' : ""}<title>${esc(o.title)}</title>
+${o.description ? `<meta name="description" content="${esc(o.description)}">\n` : ""}${o.canonical ? `<link rel="canonical" href="${esc(o.canonical)}">\n` : ""}<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap">

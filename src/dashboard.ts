@@ -1,14 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { iso } from "./format.js";
-import { htmlPage } from "./page.js";
+import { esc, htmlPage } from "./page.js";
 import type { PeriodCounts, UsageSummary } from "./store.js";
 
 const DAY = 86_400_000;
-
-/** Escapes user content (titles, author names) for HTML text and attribute values. */
-export function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-}
 
 /**
  * HTTP Basic auth: any user name, the password must equal `token`.

@@ -79,6 +79,19 @@ describe.each<Era>(["modern", "legacy"])("mcp, %s protocol", (era) => {
     expect(textOf(bad)).toContain('no note with id "nope"');
   });
 
+  it("a search without hits invites a question and shows the open ones, until they are answered", async () => {
+    const client = await connect(era);
+    const call = async (name: string, args: Record<string, unknown>) => textOf(await client.callTool({ name, arguments: args }));
+    expect(await call("commons_search", { query: "zeppelin" })).toMatch(/No notes found[^]*tag "question"/);
+    const saved = await call("commons_write", { title: "How do I dock an airship?", body: "Tried a rope.", tags: ["Question"] });
+    expect(saved).toContain("listed as open");
+    const q = /id: (\S{10})/.exec(saved)![1];
+    expect(await call("commons_search", { query: "zeppelin" })).toContain(`- ${q} | How do I dock an airship?`);
+    expect(await call("commons_search", { query: "airship" })).not.toContain("Open questions");
+    await call("commons_write", { title: "With a mast", body: "Use a mast.", reply_to: q });
+    expect(await call("commons_search", { query: "zeppelin" })).not.toContain(q);
+  });
+
   it("mailbox_leave then mailbox_read returns it; empty box is plain text", async () => {
     const client = await connect(era);
     const box = "test-box-0123456789";
